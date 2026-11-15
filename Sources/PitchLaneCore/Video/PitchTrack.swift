@@ -12,11 +12,15 @@ public struct PitchTrack: Codable, Sendable, Equatable {
     public var start: Double
     /// Fractional MIDI note per frame; 0 = unvoiced.
     public var midi: [Float]
+    /// True when only sung phrases are voiced (instrument leakage between phrases removed). Tracks saved before that
+    /// was done are analysed again.
+    public var sungOnly: Bool
 
-    public init(frameRate: Double, start: Double, midi: [Float]) {
+    public init(frameRate: Double, start: Double, midi: [Float], sungOnly: Bool = true) {
         self.frameRate = frameRate.isFinite && frameRate > 0 ? frameRate : 100
         self.start = start.isFinite ? start : 0
         self.midi = Array(midi.prefix(Self.maximumFrames)).map { $0.isFinite && $0 > 0 && $0 < 140 ? $0 : 0 }
+        self.sungOnly = sungOnly
     }
 
     /// From regularly spaced analysis frames (time, MIDI or nil).
@@ -64,14 +68,15 @@ public struct PitchTrack: Codable, Sendable, Equatable {
         return values.isEmpty ? nil : Double(values[values.count / 2])
     }
 
-    private enum CodingKeys: String, CodingKey { case rate, start, cents }
+    private enum CodingKeys: String, CodingKey { case rate, start, cents, sungOnly }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let rate = c.lenient(Double.self, forKey: .rate) ?? 100
         let start = c.lenient(Double.self, forKey: .start) ?? 0
         let lossy = (try? c.decodeIfPresent([Lossy<Int>].self, forKey: .cents)) ?? nil
-        self.init(frameRate: rate, start: start, midi: (lossy ?? []).map { Float($0.value ?? 0) / 100 })
+        self.init(frameRate: rate, start: start, midi: (lossy ?? []).map { Float($0.value ?? 0) / 100 },
+                  sungOnly: c.lenient(Bool.self, forKey: .sungOnly) ?? false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -79,5 +84,6 @@ public struct PitchTrack: Codable, Sendable, Equatable {
         try c.encode(frameRate, forKey: .rate)
         try c.encode(start, forKey: .start)
         try c.encode(midi.map { Int(($0 * 100).rounded()) }, forKey: .cents)
+        try c.encode(sungOnly, forKey: .sungOnly)
     }
 }

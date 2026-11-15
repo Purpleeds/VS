@@ -39,6 +39,88 @@ public enum WordNotes {
         public var borrowedPitch: Int
     }
 
+    /// A whole song's notes: bars for the words, plus the voice's own melody wherever no words were heard.
+    public struct SongNotes: Sendable, Equatable {
+        public var notes: [SongNote]
+        public var lineBreaks: [Double]
+        public var wordNotes: Int
+        /// Melody notes kept where no words were heard.
+        public var melodyNotes: Int
+        public var borrowedPitch: Int
+        /// Share of the singing the heard words cover (0...1).
+        public var coverage: Double
+    }
+
+    /// Below this coverage the words missed too much of the singing to stand alone: the melody fills the rest even
+    /// when wordless parts would otherwise be left out.
+    public static let trustedCoverage = 0.6
+
+    /// Notes for a song made from a recording. Words get their bars (`build`); the rest of the singing keeps the
+    /// voice's melody (`melody`) when `keepWordless` is on, or whenever the words cover less than `trustedCoverage`
+    /// of it, so a song where recognition caught only a few words still has all its notes.
+    public static func song(
+        words: [HeardWord], track: PitchTrack, keepWordless: Bool, configuration: Configuration = Configuration()
+    ) -> SongNotes {
+        let built = build(words: words, track: track, configuration: configuration)
+        let covered = coverage(words: words, track: track)
+        guard keepWordless || covered < trustedCoverage || built.notes.isEmpty else {
+            return SongNotes(notes: built.notes, lineBreaks: built.lineBreaks, wordNotes: built.notes.count, melodyNotes: 0,
+                             borrowedPitch: built.borrowedPitch, coverage: covered)
+        }
+        let margin = 0.3
+        let wordless = melody(track).filter { note in
+            !built.notes.contains { $0.start < note.end + margin && note.start < $0.end + margin }
+        }
+        guard !wordless.isEmpty else {
+            return SongNotes(notes: built.notes, lineBreaks: built.lineBreaks, wordNotes: built.notes.count, melodyNotes: 0,
+                             borrowedPitch: built.borrowedPitch, coverage: covered)
+        }
+        let notes = (built.notes + wordless).sorted { $0.start < $1.start }
+        // Lyric lines where the words had them, and at long pauses in the melody.
+        let pauses = MelodyTranscriber.lineBreaks(for: notes)
+        let breaks = Array(Set(built.lineBreaks + pauses)).sorted()
+        return SongNotes(notes: notes, lineBreaks: breaks, wordNotes: built.notes.count, melodyNotes: wordless.count,
+                         borrowedPitch: built.borrowedPitch, coverage: covered)
+    }
+
+    /// The voice's melody as notes (Core `MelodyTranscriber` over the track), without words.
+    public static func melody(_ track: PitchTrack) -> [SongNote] {
+        var transcriber = MelodyTranscriber(configuration: {
+            var configuration = MelodyTranscriber.Configuration()
+            configuration.frameDuration = 1 / track.frameRate
+            return configuration
+        }())
+        for index in track.midi.indices {
+            transcriber.add(time: track.time(ofFrame: index), midi: track.midi[index] > 0 ? Double(track.midi[index]) : nil)
+        }
+        return transcriber.finish()
+    }
+
+    /// Share of the voice's sung frames that fall within `margin` seconds of a heard word (1 when nothing was sung).
+    public static func coverage(words: [HeardWord], track: PitchTrack, margin: Double = 0.25) -> Double {
+        let spans = words
+            .filter { $0.time.isFinite && $0.duration.isFinite }
+            .map { ($0.time - margin, $0.time + max(0.05, $0.duration) + margin) }
+            .sorted { $0.0 < $1.0 }
+        var voiced = 0
+        var inside = 0
+        var cursor = 0
+        for index in track.midi.indices where track.midi[index] > 0 {
+            voiced += 1
+            let time = track.time(ofFrame: index)
+            while cursor < spans.count, spans[cursor].1 < time { cursor += 1 }
+            var probe = cursor
+            while probe < spans.count, spans[probe].0 <= time {
+                if spans[probe].1 >= time {
+                    inside += 1
+                    break
+                }
+                probe += 1
+            }
+        }
+        return voiced == 0 ? 1 : Double(inside) / Double(voiced)
+    }
+
     public static func build(words input: [HeardWord], track: PitchTrack, configuration: Configuration = Configuration()) -> Result {
         let words = input
             .filter { $0.time.isFinite && $0.duration.isFinite && $0.time >= 0 && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

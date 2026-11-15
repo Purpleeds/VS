@@ -553,10 +553,12 @@ enum VocalAnalysis {
             try Task.checkCancellation()
             let end = min(samples.count, index + piece)
             for frame in pipeline.process(Array(samples[index..<end])) {
-                let sung = VocalPrep.contains(segments, frame.time)
-                transcriber.add(time: frame.time, midi: sung ? frame.midi : nil)
+                // Only sung phrases count, for the notes and the saved pitch alike (instrument leakage in the gaps
+                // never becomes a note or a borrowed pitch).
+                let sung = VocalPrep.contains(segments, frame.time) ? frame.midi : nil
+                transcriber.add(time: frame.time, midi: sung)
                 times.append(frame.time)
-                pitches.append(frame.midi)
+                pitches.append(sung)
             }
             index = end
             if index % (piece * 5) == 0 { progress(Double(index) / Double(samples.count)) }

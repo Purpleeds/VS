@@ -224,6 +224,8 @@ Runs on every push and PR:
 - For `SongSource.video` songs with words (heard or timed lyrics), notes are written by Core `WordNotes` from the words
   and the separated voice's `PitchTrack` (`voice-pitch.json` via `SongLibraryStore`, invalidated with stems/backing):
   every word gets a bar at the sung pitch. `LyricAligner` placement stays for UltraStar/MIDI songs.
+- Always go through `WordNotes.song` (never `build` alone) so the melody fills sung parts the words don't cover; a few
+  heard words must never empty a song.
 
 ## Word predictor (step 20)
 

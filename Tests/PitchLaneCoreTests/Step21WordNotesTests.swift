@@ -132,3 +132,52 @@ final class WordNotesTests: XCTestCase {
         XCTAssertNil(store.loadVoicePitch(for: song))
     }
 }
+
+final class WholeSongNotesTests: XCTestCase {
+    /// Three minutes of singing: a new pitch every half second, cycling C4 D4 E4 F4 G4.
+    private let song = track(seconds: 180) { time in [60.0, 62, 64, 65, 67][Int(time * 2) % 5] }
+
+    func testAFewHeardWordsNeverEmptyAThreeMinuteSong() {
+        let words = [Word(text: "only", time: 10, duration: 0.4), Word(text: "two", time: 10.5, duration: 0.4)]
+        let result = WordNotes.song(words: words, track: song, keepWordless: false)
+        XCTAssertLessThan(result.coverage, 0.05)
+        XCTAssertEqual(result.wordNotes, 2)
+        XCTAssertGreaterThan(result.melodyNotes, 300)
+        XCTAssertGreaterThan(result.notes.count, 300)
+        XCTAssertEqual(result.notes.filter { !$0.lyric.isEmpty && $0.lyric != "~" }.map(\.lyric), ["only ", "two "])
+        // The melody keeps clear of the words.
+        let wordSpan = 9.7...11.2
+        XCTAssertFalse(result.notes.contains { $0.lyric.isEmpty && wordSpan.contains($0.start) })
+        XCTAssertEqual(result.notes.map(\.start), result.notes.map(\.start).sorted())
+    }
+
+    func testWordsThatCoverTheSingingStandAlone() {
+        // Singing only from 0 to 4 s, and words over all of it.
+        let short = track(seconds: 4) { $0 < 4 ? 62 : nil }
+        let words = (0..<8).map { Word(text: "la", time: Double($0) * 0.5, duration: 0.45) }
+        let alone = WordNotes.song(words: words, track: short, keepWordless: false)
+        XCTAssertGreaterThan(alone.coverage, 0.95)
+        XCTAssertEqual(alone.melodyNotes, 0)
+        XCTAssertEqual(alone.notes.count, 8)
+    }
+
+    func testWordlessPartsComeBackWhenAskedFor() {
+        // Words over the first half only: dropped when wordless parts are left out (and coverage is high enough),
+        // kept when they aren't.
+        let halfSung = track(seconds: 10) { $0 < 10 ? [60.0, 64][Int($0) % 2] : nil }
+        let words = (0..<14).map { Word(text: "w\($0)", time: Double($0) * 0.5, duration: 0.45) } // covers 0...7 s
+        let strict = WordNotes.song(words: words, track: halfSung, keepWordless: false)
+        XCTAssertGreaterThanOrEqual(strict.coverage, WordNotes.trustedCoverage)
+        XCTAssertEqual(strict.melodyNotes, 0)
+        let relaxed = WordNotes.song(words: words, track: halfSung, keepWordless: true)
+        XCTAssertGreaterThan(relaxed.melodyNotes, 0)
+        XCTAssertTrue(relaxed.notes.contains { $0.start > 8 && $0.lyric.isEmpty })
+    }
+
+    func testNoWordsMeansTheWholeMelody() {
+        let result = WordNotes.song(words: [], track: song, keepWordless: false)
+        XCTAssertEqual(result.wordNotes, 0)
+        XCTAssertGreaterThan(result.notes.count, 300)
+        XCTAssertEqual(WordNotes.coverage(words: [], track: PitchTrack(times: [], midi: [])), 1)
+    }
+}

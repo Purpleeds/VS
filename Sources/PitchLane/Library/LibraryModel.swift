@@ -685,20 +685,24 @@ final class LibraryModel: ObservableObject {
                 category: "lyrics"
             )
             if enough, current.source == .video, let track = store.loadVoicePitch(for: current), !track.isEmpty {
-                let built = WordNotes.build(words: Self.timedWords(match.lines), track: track)
+                let built = WordNotes.song(words: Self.timedWords(match.lines), track: track, keepWordless: !onlySungNotes)
                 if built.notes.count >= 3 {
                     var updated = current
                     updated.notes = built.notes
-                    updated.lineBreaks = match.lines.dropFirst().compactMap { $0.words.first?.time }
+                    updated.lineBreaks = built.melodyNotes > 0 ? built.lineBreaks : match.lines.dropFirst().compactMap { $0.words.first?.time }
                     updated.lyricsCredit = SongLimits.clip(credit)
                     do {
                         try store.save(updated)
                         reload()
-                        AppLog.info("Lyrics written as notes from the voice: \(built.notes.count) notes, \(built.borrowedPitch) borrowed pitch", category: "lyrics")
+                        AppLog.info(
+                            "Lyrics written as notes from the voice: \(built.wordNotes) word notes + \(built.melodyNotes) melody notes, "
+                                + "\(built.borrowedPitch) borrowed pitch",
+                            category: "lyrics"
+                        )
                         message = Message(
                             title: "Lyrics added",
                             text: "Timed by listening to the song (recognised \(match.matchedWords) of \(match.totalWords) words). "
-                                + "Every word has its own bar at the pitch the singer sings it: \(built.notes.count) notes."
+                                + Self.notesSentence(built, words: match.totalWords)
                         )
                     } catch {
                         message = Message(title: "Couldn't save the lyrics", text: error.localizedDescription)
@@ -814,21 +818,11 @@ final class LibraryModel: ObservableObject {
         // Songs PitchLane wrote from a recording: one bar per sung word, at the pitch the singer sang it (from the
         // separated voice), so every lyric has a bar and nothing follows the backing.
         if current.source == .video, let track = store.loadVoicePitch(for: current), !track.isEmpty {
-            let built = WordNotes.build(words: units, track: track)
+            let built = WordNotes.song(words: units, track: track, keepWordless: !onlySungNotes)
             if built.notes.count >= 3 {
                 var updated = current
                 updated.notes = built.notes
                 updated.lineBreaks = built.lineBreaks
-                if !onlySungNotes {
-                    // Keep earlier notes where no words were heard (hummed or wordless parts).
-                    let wordless = current.notes.filter { note in
-                        !built.notes.contains { $0.start < note.end + 0.2 && note.start < $0.end + 0.2 }
-                    }
-                    if !wordless.isEmpty {
-                        updated.notes = (built.notes + wordless.map { var n = $0; n.lyric = ""; return n }).sorted { $0.start < $1.start }
-                        updated.lineBreaks = MelodyTranscriber.lineBreaks(for: updated.notes)
-                    }
-                }
                 updated.lyricsCredit = SongLimits.clip("Heard by PitchLane (\(languageName)\(transcript.edited ? ", edited" : ""))")
                 do {
                     try store.save(updated)
@@ -837,10 +831,11 @@ final class LibraryModel: ObservableObject {
                     return "The words couldn't be saved (\(error.localizedDescription))."
                 }
                 AppLog.info(
-                    "Heard words written as notes from the voice: \(units.count) units, \(built.notes.count) notes, \(built.borrowedPitch) borrowed pitch",
+                    "Heard words written as notes from the voice: \(units.count) units, \(built.wordNotes) word notes + \(built.melodyNotes) melody notes, "
+                        + "words cover \(Int((built.coverage * 100).rounded())) % of the singing, \(built.borrowedPitch) borrowed pitch",
                     category: "lyrics"
                 )
-                return "Heard \(transcript.words.count) words. Each one has its own bar at the pitch the singer sings it (\(built.notes.count) notes)."
+                return Self.notesSentence(built, words: transcript.words.count)
             }
         }
         let lines = SongTranscript.lyricLines(from: units)
@@ -850,7 +845,8 @@ final class LibraryModel: ObservableObject {
         var left: SungNoteFilter.Result?
         if onlySungNotes, current.source == .video {
             let filtered = SungNoteFilter.keepSung(current.notes, words: transcript.words)
-            if filtered.removedNotes > 0, filtered.notes.count >= 3 {
+            // Only when the words account for most of the song: a few heard words mustn't empty it.
+            if filtered.removedNotes > 0, filtered.notes.count >= max(3, current.notes.count * 2 / 3) {
                 base.notes = filtered.notes
                 base.lineBreaks = MelodyTranscriber.lineBreaks(for: filtered.notes)
                 left = filtered
@@ -971,7 +967,7 @@ final class LibraryModel: ObservableObject {
     /// was never saved, e.g. for songs made before notes were written word by word). Other songs run it straight away.
     private func withVoicePitch(_ song: Song, _ body: @escaping @MainActor () -> Void) {
         let current = imported.first { $0.id == song.id } ?? song
-        guard current.source == .video, store.loadVoicePitch(for: current) == nil, songJobTask == nil,
+        guard current.source == .video, store.loadVoicePitch(for: current)?.sungOnly != true, songJobTask == nil,
               stems(for: current) != nil || store.backingAudioURL(for: current) != nil else {
             body()
             return
@@ -990,7 +986,7 @@ final class LibraryModel: ObservableObject {
     /// (or the whole recording when it isn't separated) and saved. Nil for other songs, or with no audio.
     private func ensureVoicePitch(songID: String, progress: @escaping @Sendable (Double) -> Void) async -> PitchTrack? {
         guard let song = imported.first(where: { $0.id == songID }), song.source == .video else { return nil }
-        if let saved = store.loadVoicePitch(for: song), !saved.isEmpty { return saved }
+        if let saved = store.loadVoicePitch(for: song), !saved.isEmpty, saved.sungOnly { return saved }
         guard let audio = stems(for: song)?.vocals ?? store.backingAudioURL(for: song) else { return nil }
         do {
             let track = try await VocalAnalysis.analyze(from: audio, progress: progress).track
@@ -1001,6 +997,17 @@ final class LibraryModel: ObservableObject {
             AppLog.warning("Voice pitch couldn't be analysed: \(error.localizedDescription)", category: "library")
             return nil
         }
+    }
+
+    /// What happened to the notes, for the user.
+    private static func notesSentence(_ built: WordNotes.SongNotes, words: Int) -> String {
+        var text = "\(words) words, each on its own bar at the pitch the singer sings it (\(built.wordNotes) notes)."
+        if built.melodyNotes > 0 {
+            text += built.coverage < WordNotes.trustedCoverage
+                ? " The words were heard in only \(Int((built.coverage * 100).rounded())) % of the singing, so the rest follows the singer's melody (\(built.melodyNotes) more notes)."
+                : " Parts without words follow the singer's melody (\(built.melodyNotes) more notes)."
+        }
+        return text
     }
 
     /// Lyric words timed by listening, with lengths: until the next word (at most 1.5 s), shorter at line ends.

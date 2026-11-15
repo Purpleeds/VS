@@ -454,3 +454,8 @@ fix a line, Save (lane updates); Listen Again in another language; Settings togg
 - Used by listening (upload, Listen Again), Use Heard Words, Edit Heard Words, Improve Words, Rewrite Notes from the
   Voice, and lyrics timed by listening (each lyric word gets its bar). With "Notes only where words are sung" off,
   earlier notes outside the words are kept. Imported note files and built-ins are unchanged.
+- **Fix (build 18):** a song where recognition heard only a few words no longer ends up with only those few notes.
+  `WordNotes.song` measures how much of the singing the words cover (`coverage`); below 60 % (or with "Notes only
+  where words are sung" off) the voice's own melody (`WordNotes.melody`) fills every sung part without words. The
+  saved voice pitch now holds sung phrases only (`PitchTrack.sungOnly`; older tracks are analysed again), and the old
+  placement path only leaves out wordless phrases when the words account for most of the song.

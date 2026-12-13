@@ -520,7 +520,8 @@ enum VocalAnalysis {
         try Task.checkCancellation()
         // Only sung phrases count, for the notes and the saved pitch alike (leftover music in the gaps never
         // becomes a note or a borrowed pitch).
-        let segments = VocalPrep.segments(VocalPrep.voiceBand(samples, sampleRate: rate), sampleRate: rate)
+        let segments = VocalPrep.segments(VocalPrep.voiceBand(samples, sampleRate: rate), sampleRate: rate,
+                                         configuration: .sungNotes)
         var midi = tracked.track.midi
         var transcriber = MelodyTranscriber()
         for index in 0..<midi.count {

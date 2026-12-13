@@ -35,8 +35,27 @@ public enum VocalPrep {
         public var maxLength = 20.0
         public var targetRMS: Float = 0.1
         public var maxGain: Float = 30
+        /// How far below the track's loud parts (95th percentile) a frame may be and still count as sung.
+        ///
+        /// 30 dB is generous on purpose for the recognition path: a word mumbled quietly is still a word, and
+        /// losing it costs more than letting a little leftover music through. The note path wants the opposite
+        /// (`sungNotes`), because leftover music that passes this gate becomes a note to sing in an instrumental
+        /// part — which is the bug this whole step exists to fix.
+        public var quietestBelowLoud: Double = 30
 
         public init() {}
+
+        /// For deciding which parts of a separated voice become notes.
+        ///
+        /// Swept over six separated songs: from 30 dB down to 12 dB, the share of each lyric line's time that
+        /// carries a note barely moves (0.647 → 0.639, and the worst song not at all) while notes left in the
+        /// instrumental intros fall from 2.3 s to 0.4 s a song. Tighter than this was not measured, and a song
+        /// with a genuinely quiet verse is the thing to re-measure before going further.
+        public static var sungNotes: Configuration {
+            var configuration = Configuration()
+            configuration.quietestBelowLoud = 12
+            return configuration
+        }
     }
 
     /// Band-limits to the voice range (two-pole high-pass 100 Hz, twice; low-pass 4.5 kHz).
@@ -68,7 +87,7 @@ public enum VocalPrep {
         let sorted = levels.sorted()
         let floor = sorted[Int(Double(sorted.count - 1) * 0.15)]
         let loud = sorted[Int(Double(sorted.count - 1) * 0.95)]
-        let threshold = max(floor + 10, loud - 30, -60)
+        let threshold = max(floor + 10, loud - configuration.quietestBelowLoud, -60)
         guard loud >= threshold else { return [] }
 
         // Runs of voiced frames, joining short gaps.

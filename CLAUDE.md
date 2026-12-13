@@ -242,8 +242,13 @@ Runs on every push and PR:
   It runs in pieces so memory stays flat, and `VocalAnalysis` gates the result with `VocalPrep.segments`.
 - `PitchTrack` carries `version`; a saved `voice-pitch.json` from an older tracker is analysed again rather than
   trusted (`PitchTrack.isCurrent`). Bump `PitchTrack.currentVersion` whenever the pitch source changes.
+- Which parts of a separated voice become notes is `VocalPrep.Configuration.sungNotes` (12 dB below the voice's own
+  loud parts); the recognition path keeps the generous 30 dB default, because a mumbled word is still a word. Both
+  numbers came from a sweep, so change them by sweeping again.
 - Measured on the MUSDB18 test songs, not guessed: voice/mix separation went −1.8 dB → +4.6 dB and the share of sung
-  moments pitched correctly 7 % → 49 %. Judge any change here by re-measuring, never by ear on one song.
+  moments pitched correctly 7 % → 49 %. End to end on real songs, lyric lines that get a note went 0.88 → 0.98 and
+  notes left in an instrumental intro 15.8 → 0.3 a song. Judge any change here by re-measuring, never by ear on one
+  song.
 
 ## Word predictor (step 20)
 

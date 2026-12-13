@@ -40,18 +40,21 @@ public enum VoiceFocus {
         public var focusedFraction: Double
     }
 
-    /// The singer's pitch every 10 ms, from Core's `PitchPipeline` (YIN with the usual stabiliser).
+    /// The singer's pitch every 10 ms, from Core's `SongPitchTracker`.
+    ///
+    /// Not the live `PitchPipeline`: this runs over a whole recording, where a tracker that judges one frame at a
+    /// time throws away most of the singing, and a focus built on a pitch that is wrong (or an octave out) keeps
+    /// the wrong harmonics and takes the voice with them.
     public static func pitchTrack(_ samples: [Float], sampleRate: Double) -> [PitchPoint] {
         guard sampleRate > 0, !samples.isEmpty else { return [] }
-        let pipeline = PitchPipeline(inputSampleRate: sampleRate)
+        var configuration = SongPitchTracker.Configuration()
+        configuration.sampleRate = sampleRate
+        let tracked = SongPitchTracker.track(samples.map { $0.isFinite ? $0 : 0 }, configuration: configuration)
         var points: [PitchPoint] = []
-        points.reserveCapacity(Int(Double(samples.count) / sampleRate * 100) + 1)
-        let clean = samples.map { $0.isFinite ? $0 : 0 }
-        clean.withUnsafeBufferPointer { buffer in
-            pipeline.process(buffer) { frame in
-                let hz = frame.midi.map { 440 * pow(2, ($0 - 69) / 12) }
-                points.append(PitchPoint(time: frame.time, frequency: hz))
-            }
+        points.reserveCapacity(tracked.track.midi.count)
+        for (index, midi) in tracked.track.midi.enumerated() {
+            points.append(PitchPoint(time: tracked.track.time(ofFrame: index),
+                                     frequency: midi > 0 ? 440 * pow(2, (Double(midi) - 69) / 12) : nil))
         }
         return points
     }

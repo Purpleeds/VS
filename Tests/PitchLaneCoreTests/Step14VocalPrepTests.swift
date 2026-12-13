@@ -31,6 +31,30 @@ final class VocalPrepTests: XCTestCase {
         XCTAssertFalse(VocalPrep.contains(segments, 9))
     }
 
+    /// Leftover music in an instrumental part is much quieter than the singing (measured on real songs: singing
+    /// sits 14-17 dB under the loudest parts, instrumental intros 30-65 dB under). The notes path has to drop it,
+    /// or the lane asks you to sing along with the backing; the recognition path has to keep quiet words.
+    func testTheNotesGateDropsQuietLeftoverMusicAndTheWordsGateKeepsIt() {
+        var random = SeededRandom(seed: 11)
+        let samples = (0..<Int(12 * rate)).map { i -> Float in
+            let t = Double(i) / rate
+            var x = 0.002 * Float(random.uniform() - 0.5)
+            if t >= 1 && t < 4 { x += 0.2 * Float(sin(2 * Double.pi * 330 * t)) }     // singing
+            if t >= 6 && t < 9 { x += 0.011 * Float(sin(2 * Double.pi * 330 * t)) }   // 25 dB down: leftover music
+            return x
+        }
+        let band = VocalPrep.voiceBand(samples, sampleRate: rate)
+        let notes = VocalPrep.segments(band, sampleRate: rate, configuration: .sungNotes)
+        XCTAssertEqual(notes.count, 1)
+        XCTAssertTrue(VocalPrep.contains(notes, 2.5))
+        XCTAssertFalse(VocalPrep.contains(notes, 7.5))
+        // The default is deliberately generous, so a mumbled word still reaches the recogniser.
+        let words = VocalPrep.segments(band, sampleRate: rate)
+        XCTAssertEqual(words.count, 2)
+        XCTAssertTrue(VocalPrep.contains(words, 7.5))
+        XCTAssertLessThan(VocalPrep.Configuration.sungNotes.quietestBelowLoud, VocalPrep.Configuration().quietestBelowLoud)
+    }
+
     func testLongPhrasesAreSplitAndBlipsDropped() {
         // 50 s of singing with a slight dip at 25 s, and a 0.1 s blip.
         var samples = track(seconds: 60, bursts: [(2, 52), (55, 55.1)])

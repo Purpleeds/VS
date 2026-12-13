@@ -482,9 +482,17 @@ moved it.
   the separated voice with `SongPitchTracker` and gates it with `VocalPrep.segments`; `PitchTrack.version` /
   `isCurrent` make every `voice-pitch.json` written before this analyse again, so old songs are not left on old pitch.
 - **Deleted:** `StemSeparator`, `VocalGuide` and their tests. Centre extraction was measurably doing nothing.
-- **Numbers** (MUSDB18 test, mean): voice over mix −1.8 → **+4.6 dB**; sung moments pitched correctly 7 % → **49 %**;
-  on 13 of the user's own songs, lyric lines that get a note 0.78 (one song 0.0) → **0.99** (every song ≥ 0.93).
-  Separation runs at about 0.1× real time here, so roughly 20 s for a 3-minute song.
+- **Only sung parts become notes:** `VocalPrep.Configuration.sungNotes` gates the separated voice 12 dB below its
+  own loud parts instead of the recognition path's generous 30 dB. Swept over six separated songs, 30 → 12 dB barely
+  touches the share of each lyric line's time that carries a note (0.647 → 0.639, worst song unchanged) and takes
+  notes left in the instrumental intros from 2.3 s to 0.4 s a song. The recognition path keeps the 30 dB default: a
+  mumbled word is still a word.
+- **`VoiceFocus.pitchTrack` now uses `SongPitchTracker`** too. Focusing on harmonics of a pitch the live tracker got
+  wrong took the voice out along with the backing, which is the opposite of the point.
+- **Numbers** (MUSDB18 test, mean): voice over mix −1.8 → **+4.6 dB**; sung moments pitched correctly 7 % → **49 %**.
+  End to end through the shipped Swift code on six of the user's own songs, against their `.lrc` lines: lyric lines
+  that get a note **0.880 → 0.984** (worst song 0.519 → 0.904), notes left in the instrumental intro **15.8 → 0.3**.
+  The whole split-and-pitch runs at about 0.12× real time here, so roughly 20 s for a 3-minute song.
 
 ### Phone checklist
 Separate a song that used to come out humming along with the music, then Rewrite Notes from the Voice; play it and

@@ -1,7 +1,7 @@
 import Foundation
 
 /// In-place radix-2 complex FFT on split real/imaginary arrays (Float). Tables are built once per size.
-public final class FFT {
+public final class FFT: Sendable {
     public let size: Int
     private let cosTable: [Float]
     private let sinTable: [Float]

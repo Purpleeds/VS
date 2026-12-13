@@ -12,7 +12,8 @@ let package = Package(
     ],
     targets: [
         // Pure Swift, Foundation only. DSP, song model, parsers, scoring, logging, persistence.
-        .target(name: "PitchLaneCore"),
+        // The voice model's weights ride along as a resource, so splitting a song needs no network.
+        .target(name: "PitchLaneCore", resources: [.copy("Resources/voice-model.bin")]),
         // SwiftUI + AVFoundation app. Every file is wrapped in `#if canImport(SwiftUI)`
         // so `swift test` still builds on Linux/WSL.
         .target(name: "PitchLane", dependencies: ["PitchLaneCore"]),

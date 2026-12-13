@@ -99,6 +99,24 @@ jobs:
           nm -gU "$APP/PitchLane" | grep -q ' _main$' || { echo "::error::no _main in the executable"; exit 1; }
           otool -L "$APP/PitchLane"
 
+      - name: Copy the SwiftPM resource bundles
+        run: |
+          set -euo pipefail
+          BIN="$(swift build -c release --triple arm64-apple-ios26.0 --sdk "$SDK" --show-bin-path)"
+          # xtool copies these into the .app root (PackLib/Packer.swift), and PitchLaneCore looks for
+          # voice-model.bin beside the executable, so the hand-rolled .app has to do the same.
+          found=0
+          for bundle in "$BIN"/*.bundle; do
+            [ -e "$bundle" ] || continue
+            cp -R "$bundle" out/PitchLane.app/
+            found=$((found + 1))
+          done
+          test "$found" -gt 0 || { echo "::error::no SwiftPM resource bundle in $BIN"; exit 1; }
+          # The voice model must be in the IPA, or separation fails on the phone.
+          test -n "$(find out/PitchLane.app -name voice-model.bin -size +1M -print -quit)" \
+            || { echo "::error::voice-model.bin missing from the app bundle"; exit 1; }
+          find out/PitchLane.app -name '*.bundle' -maxdepth 1 -exec du -sh {} +
+
       - name: Info.plist
         run: |
           set -euo pipefail

@@ -50,12 +50,38 @@ public final class VoiceModel: Sendable {
 
     // MARK: - Loading
 
+    /// The weights' file name inside the app.
+    public static let fileName = "voice-model.bin"
+
     /// The model that ships with the app.
     public static func bundled() throws -> VoiceModel {
-        guard let url = Bundle.module.url(forResource: "voice-model", withExtension: "bin") else {
-            throw Failure.missingFile
-        }
+        guard let url = bundledURL() else { throw Failure.missingFile }
         return try VoiceModel(contentsOf: url)
+    }
+
+    /// Finds the weights next to the running executable. Deliberately not `Bundle.module`, which traps when the
+    /// resource bundle is missing: a packager that forgets to copy it should surface as `Failure.missingFile`, not
+    /// as a crash on the phone. Looks in the bundle root and its resources, then in any `.bundle` / `.resources`
+    /// directory beside them, so it finds the file whether SwiftPM's bundle came along whole or the packager
+    /// flattened it into the app.
+    public static func bundledURL() -> URL? {
+        let manager = FileManager.default
+        var roots: [URL] = [Bundle.main.bundleURL]
+        if let resources = Bundle.main.resourceURL { roots.append(resources) }
+        var seen = Set<String>()
+        for root in roots where seen.insert(root.path).inserted {
+            let direct = root.appendingPathComponent(fileName)
+            if manager.fileExists(atPath: direct.path) { return direct }
+            let entries = (try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+            for entry in entries where entry.pathExtension == "bundle" || entry.pathExtension == "resources" {
+                for inside in [entry.appendingPathComponent(fileName),
+                               entry.appendingPathComponent("Contents/Resources").appendingPathComponent(fileName)]
+                where manager.fileExists(atPath: inside.path) {
+                    return inside
+                }
+            }
+        }
+        return nil
     }
 
     public convenience init(contentsOf url: URL) throws {

@@ -170,7 +170,8 @@ Runs on every push and PR:
   (`VideoTools`). Video frames are never analysed or uploaded; only audio is decoded, on device, for transcription.
 - The video plays muted behind the lane (`VideoBackdrop`); all timing decisions come from Core `VideoSyncPolicy`
   using the backing's mapping (`songTime - offsetMs`). Never let the video drive the clock.
-- `MelodyTranscriber` (Core) turns pitch frames into notes for songs made from a video (`SongSource.video`).
+- `MelodyTranscriber` (Core) turns pitch frames into notes; for `SongSource.video` songs it now only fills the sung
+  parts no word covers (step 22 writes the rest).
 - Lane effects use Core `ParticleField` (fixed capacity, no per-frame allocation) and `ComboMilestone`; emit from
   `GameSession` (pitch frames / note results), draw in `LaneRenderer`. Gradients and palettes are `static let`.
 
@@ -187,8 +188,8 @@ Runs on every push and PR:
 ## Lyrics by listening and stems (step 9)
 
 - `SongListener` (app) runs on-device speech recognition over a song file (never server); Core `LyricListenMatcher`
-  turns heard words into word times. `StemMaker` (app) decodes, runs Core `StemSeparator` and encodes AAC stems;
-  the separator and FFT are pure Swift and tested. Don't log heard words or lyrics (counts only).
+  turns heard words into word times. `StemMaker` (app) decodes, runs Core `VoiceModel` (step 22) and encodes AAC
+  stems; the separator and FFT are pure Swift and tested. Don't log heard words or lyrics (counts only).
 - `BackingTrack` plays either the full mix or `BackingStems` (voice + music) on two players scheduled at the same host
   time into one stem mixer; stems are invalidated whenever the backing audio changes (`SongLibraryStore`).
 
@@ -215,9 +216,9 @@ Runs on every push and PR:
 - Step 16: `SongListener` runs Core `VoiceFocus` (harmonics of the sung pitch) after `VocalPrep`, recognises focused and
   plain voice, and keeps the better pass per phrase via Core `HeardWordPicker` (which also drops words over silence,
   duplicates and stuck repeats). Merging and matching rules stay in Core and tested; the app only runs recognisers.
-- Step 17: separation is two passes (plain → Core `VocalGuide` → `StemSeparator(guide:)`). `SungNoteFilter` (setting
-  `onlySungNotes`) only ever removes notes from `SongSource.video` songs, only when heard words exist, and keeps at
-  least 3 notes; never from UltraStar/MIDI imports or built-ins.
+- Step 17: `SungNoteFilter` (setting `onlySungNotes`) only ever removes notes from `SongSource.video` songs, only
+  when heard words exist, and keeps at least 3 notes; never from UltraStar/MIDI imports or built-ins. (The guided
+  centre extraction this step added was replaced in step 22.)
 
 ## Notes from words (step 21)
 
@@ -226,6 +227,23 @@ Runs on every push and PR:
   every word gets a bar at the sung pitch. `LyricAligner` placement stays for UltraStar/MIDI songs.
 - Always go through `WordNotes.song` (never `build` alone) so the melody fills sung parts the words don't cover; a few
   heard words must never empty a song.
+
+## Voice split and pitch (step 22)
+
+- **Splitting is Core `VoiceModel`**: Open-Unmix (MIT weights) reimplemented in plain Swift on Core's `FFT`, with the
+  weights shipped as the resource `Sources/PitchLaneCore/Resources/voice-model.bin` (18 MB of halves, written by
+  `scripts/make-voice-model.py`, which is run by hand and never by a build). **Nothing is downloaded**: the app's only
+  network call is still LRCLIB. `StemMaker` runs it in one pass through `VoiceModel.Stream`; mono is fine.
+  `VoiceModel` and `FFT` are `Sendable` (immutable state only) and the model is loaded once per process.
+- `Step22VoiceModelTests` holds **golden values taken from the Python original**; if a change moves them the port is
+  wrong, not the test. Never "fix" them to match new output.
+- **A recorded voice's pitch is Core `SongPitchTracker`** (offline pYIN: candidates per frame, Viterbi over pitch and
+  "not singing"), not the live `PitchPipeline`, which exists for the mic and is far too strict for a whole track.
+  It runs in pieces so memory stays flat, and `VocalAnalysis` gates the result with `VocalPrep.segments`.
+- `PitchTrack` carries `version`; a saved `voice-pitch.json` from an older tracker is analysed again rather than
+  trusted (`PitchTrack.isCurrent`). Bump `PitchTrack.currentVersion` whenever the pitch source changes.
+- Measured on the MUSDB18 test songs, not guessed: voice/mix separation went −1.8 dB → +4.6 dB and the share of sung
+  moments pitched correctly 7 % → 49 %. Judge any change here by re-measuring, never by ear on one song.
 
 ## Word predictor (step 20)
 

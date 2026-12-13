@@ -4,9 +4,10 @@ import Foundation
 /// (Stöter, Uhlich, Liutkus & Mitsufuji 2019, MIT licensed weights), run here in plain Swift.
 ///
 /// It reads a spectrogram of the mix, predicts how much of each time-frequency point is voice, and keeps that
-/// much of it. Centre extraction (`StemSeparator`) only ever guessed from stereo placement, so drums, bass and
-/// keys stayed in the "voice" along with the singing; this was trained to tell them apart, and on the MUSDB18
-/// test songs it lifts the voice about 6 dB clear of the rest of the mix where the old one left it buried.
+/// much of it. The centre extraction this replaces only ever guessed from stereo placement, so drums, bass and
+/// keys stayed in the "voice" along with the singing (and a mono recording could not be split at all); this was
+/// trained to tell them apart, and on the MUSDB18 test songs it lifts the voice about 6 dB clear of the rest of
+/// the mix where the old one left it buried.
 ///
 /// The weights ship with the app (`voice-model.bin`, 18 MB of halves, written by `scripts/make-voice-model.py`),
 /// so nothing is downloaded and separation works with no network at all.
@@ -384,8 +385,8 @@ public final class VoiceModel: Sendable {
 
     // MARK: - A whole song
 
-    /// Feeds a song through the model a piece at a time, the same shape as `StemSeparator`: hand it blocks of
-    /// samples, take finished voice and music out, then `finish()`. Memory stays flat however long the song is,
+    /// Feeds a song through the model a piece at a time: hand it blocks of samples, take finished voice and
+    /// music out, then `finish()`. Memory stays flat however long the song is,
     /// and consecutive pieces are faded across so no seam can click.
     public final class Stream {
         public struct Output: Sendable, Equatable {

@@ -967,7 +967,7 @@ final class LibraryModel: ObservableObject {
     /// was never saved, e.g. for songs made before notes were written word by word). Other songs run it straight away.
     private func withVoicePitch(_ song: Song, _ body: @escaping @MainActor () -> Void) {
         let current = imported.first { $0.id == song.id } ?? song
-        guard current.source == .video, store.loadVoicePitch(for: current)?.sungOnly != true, songJobTask == nil,
+        guard current.source == .video, store.loadVoicePitch(for: current)?.isCurrent != true, songJobTask == nil,
               stems(for: current) != nil || store.backingAudioURL(for: current) != nil else {
             body()
             return
@@ -986,7 +986,7 @@ final class LibraryModel: ObservableObject {
     /// (or the whole recording when it isn't separated) and saved. Nil for other songs, or with no audio.
     private func ensureVoicePitch(songID: String, progress: @escaping @Sendable (Double) -> Void) async -> PitchTrack? {
         guard let song = imported.first(where: { $0.id == songID }), song.source == .video else { return nil }
-        if let saved = store.loadVoicePitch(for: song), !saved.isEmpty, saved.sungOnly { return saved }
+        if let saved = store.loadVoicePitch(for: song), !saved.isEmpty, saved.isCurrent { return saved }
         guard let audio = stems(for: song)?.vocals ?? store.backingAudioURL(for: song) else { return nil }
         do {
             let track = try await VocalAnalysis.analyze(from: audio, progress: progress).track

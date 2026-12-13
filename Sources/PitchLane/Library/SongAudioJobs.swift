@@ -5,74 +5,49 @@ import Foundation
 import Speech
 import PitchLaneCore
 
-/// Splits a song's backing audio into a voice stem and a music stem (Core `StemSeparator`), on the phone, in two
-/// passes: the first (plain centre extraction, nothing written) finds where and at what pitch the singer sings
-/// (Core `VocalGuide`); the second separates again following the singer and writes the stems.
+/// Splits a song's backing audio into a voice stem and a music stem with the trained model (Core `VoiceModel`),
+/// on the phone, in one pass. Mono recordings are fine: the model listens for a voice rather than for whatever
+/// sits in the middle of the stereo picture.
 enum StemMaker {
     enum Failure: LocalizedError {
         case noAudio
-        case mono
+        case noModel
         case unreadable(String)
 
         var errorDescription: String? {
             switch self {
             case .noAudio: return "The song has no backing audio."
-            case .mono: return "This recording is mono (both speakers carry the same sound), so the voice can't be told apart from the music."
+            case .noModel: return "The voice model is missing from the app, so the voice can't be told apart from the music."
             case .unreadable(let detail): return "The audio couldn't be processed (\(detail))."
             }
         }
     }
 
     static let sampleRate = 44_100.0
-    /// The first pass's voice is kept at this rate for the guide (about 4 MB per minute).
-    static let guideRate = 16_000.0
 
     /// Writes AAC stereo stems to `vocalsOut` and `musicOut` (.m4a). `progress` gets 0...1.
     static func separate(_ source: URL, vocalsOut: URL, musicOut: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         let asset = AVURLAsset(url: source)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw Failure.noAudio }
         let duration = max(1, try await asset.load(.duration).seconds)
-        let descriptions = try await track.load(.formatDescriptions)
-        let channels = descriptions.first.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame } ?? 2
-        guard channels >= 2 else { throw Failure.mono }
+        let model: VoiceModel
+        do {
+            model = try VoiceModel.bundled()
+        } catch {
+            AppLog.error("Voice model: \(error)", category: "stems")
+            throw Failure.noModel
+        }
         let started = Date()
-        let guide = try findSinger(asset: asset, track: track, duration: duration) { progress(0.35 * $0) }
+        try write(asset: asset, track: track, duration: duration, model: model, vocalsOut: vocalsOut, musicOut: musicOut, progress: progress)
         AppLog.info(
-            "Separation guide: \(guide.singing.count) sung phrases, \(Int(guide.singingDuration)) s of singing, "
-                + "pitch known \(Int((guide.pitchedFraction * 100).rounded())) % of it (\(String(format: "%.1f", Date().timeIntervalSince(started))) s)",
+            "Separated \(Int(duration)) s with the voice model in \(String(format: "%.1f", Date().timeIntervalSince(started))) s",
             category: "stems"
         )
-        try write(
-            asset: asset, track: track, duration: duration, guide: guide.singing.isEmpty ? nil : guide,
-            vocalsOut: vocalsOut, musicOut: musicOut
-        ) { progress(0.35 + 0.65 * $0) }
     }
 
-    /// Pass 1: plain separation, keeping only a 16 kHz mono copy of the voice to analyse.
-    private static func findSinger(asset: AVURLAsset, track: AVAssetTrack, duration: Double, progress: (Double) -> Void) throws -> VocalGuide {
-        let separator = StemSeparator(sampleRate: sampleRate)
-        var resampler = StreamingResampler(inputRate: sampleRate, outputRate: guideRate)
-        var voice: [Float] = []
-        voice.reserveCapacity(Int(duration * guideRate) + 1)
-        var mono: [Float] = []
-        func keep(_ out: StemSeparator.Output) {
-            guard out.count > 0 else { return }
-            if mono.count != out.count { mono = [Float](repeating: 0, count: out.count) }
-            for i in 0..<out.count { mono[i] = (out.vocalsLeft[i] + out.vocalsRight[i]) * 0.5 }
-            mono.withUnsafeBufferPointer { resampler.process($0, appendingTo: &voice) }
-        }
-        try readStereo(asset: asset, track: track, duration: duration, progress: progress) { left, right in
-            keep(separator.process(left: left, right: right))
-        }
-        keep(separator.finish())
-        if separator.isEffectivelyMono { throw Failure.mono }
-        try Task.checkCancellation()
-        return VocalGuide.analyze(voice, sampleRate: guideRate)
-    }
-
-    /// Pass 2: separation following the singer; writes the stems.
+    /// Runs the model over the song and writes the stems.
     private static func write(
-        asset: AVURLAsset, track: AVAssetTrack, duration: Double, guide: VocalGuide?, vocalsOut: URL, musicOut: URL,
+        asset: AVURLAsset, track: AVAssetTrack, duration: Double, model: VoiceModel, vocalsOut: URL, musicOut: URL,
         progress: (Double) -> Void
     ) throws {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else { throw Failure.unreadable("format") }
@@ -86,18 +61,17 @@ enum StemMaker {
         try? FileManager.default.removeItem(at: musicOut)
         let vocalsFile = try AVAudioFile(forWriting: vocalsOut, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         let musicFile = try AVAudioFile(forWriting: musicOut, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        let separator = StemSeparator(sampleRate: sampleRate, guide: guide)
+        let stream = VoiceModel.Stream(model: model)
 
-        func emit(_ out: StemSeparator.Output) throws {
+        func emit(_ out: VoiceModel.Stream.Output) throws {
             guard out.count > 0 else { return }
             try append(out.vocalsLeft, out.vocalsRight, to: vocalsFile, format: format)
             try append(out.musicLeft, out.musicRight, to: musicFile, format: format)
         }
         try readStereo(asset: asset, track: track, duration: duration, progress: progress) { left, right in
-            try emit(separator.process(left: left, right: right))
+            try emit(stream.process(left: left, right: right))
         }
-        try emit(separator.finish())
-        if separator.isEffectivelyMono { throw Failure.mono }
+        try emit(stream.finish())
         progress(1)
     }
 
@@ -540,32 +514,27 @@ enum VocalAnalysis {
         let rate = SongListener.rate
         let samples = try await SongListener.decodeMono(url)
         try Task.checkCancellation()
+        // Core's song tracker, not the live pipeline: it weighs the whole track at once, so quiet and breathy
+        // singing survives instead of being judged a frame at a time.
+        let tracked = SongPitchTracker.track(samples) { progress(0.9 * $0) }
+        try Task.checkCancellation()
+        // Only sung phrases count, for the notes and the saved pitch alike (leftover music in the gaps never
+        // becomes a note or a borrowed pitch).
         let segments = VocalPrep.segments(VocalPrep.voiceBand(samples, sampleRate: rate), sampleRate: rate)
-        let pipeline = PitchPipeline(inputSampleRate: rate)
+        var midi = tracked.track.midi
         var transcriber = MelodyTranscriber()
-        var times: [Double] = []
-        var pitches: [Double?] = []
-        times.reserveCapacity(Int(Double(samples.count) / rate * 100) + 1)
-        pitches.reserveCapacity(times.capacity)
-        let piece = Int(rate)
-        var index = 0
-        while index < samples.count {
-            try Task.checkCancellation()
-            let end = min(samples.count, index + piece)
-            for frame in pipeline.process(Array(samples[index..<end])) {
-                // Only sung phrases count, for the notes and the saved pitch alike (instrument leakage in the gaps
-                // never becomes a note or a borrowed pitch).
-                let sung = VocalPrep.contains(segments, frame.time) ? frame.midi : nil
-                transcriber.add(time: frame.time, midi: sung)
-                times.append(frame.time)
-                pitches.append(sung)
-            }
-            index = end
-            if index % (piece * 5) == 0 { progress(Double(index) / Double(samples.count)) }
+        for index in 0..<midi.count {
+            let time = tracked.track.time(ofFrame: index)
+            if !VocalPrep.contains(segments, time) { midi[index] = 0 }
+            transcriber.add(time: time, midi: midi[index] > 0 ? Double(midi[index]) : nil)
         }
         progress(1)
-        let track = PitchTrack(times: times, midi: pitches)
-        AppLog.info("Voice pitch: \(Int(Double(pitches.compactMap { $0 }.count) / Double(max(1, pitches.count)) * 100)) % of frames voiced", category: "library")
+        let track = PitchTrack(frameRate: tracked.track.frameRate, start: tracked.track.start, midi: midi)
+        let voiced = midi.reduce(0) { $1 > 0 ? $0 + 1 : $0 }
+        AppLog.info(
+            "Voice pitch: \(Int(Double(voiced) / Double(max(1, midi.count)) * 100)) % of frames voiced",
+            category: "library"
+        )
         return (transcriber.finish(), track)
     }
 }

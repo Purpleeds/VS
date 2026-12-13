@@ -159,7 +159,7 @@ public struct Song: Codable, Sendable, Equatable, Identifiable {
     public var videoFile: String?
     /// Where the words came from when they were looked up online (e.g. "LRCLIB: Track · Artist").
     public var lyricsCredit: String?
-    /// Separated stems of the backing audio (`StemSeparator`), played together with separate volumes.
+    /// Separated stems of the backing audio (`VoiceModel`), played together with separate volumes.
     public var vocalsStemFile: String?
     public var musicStemFile: String?
 

@@ -12,16 +12,24 @@ public struct PitchTrack: Codable, Sendable, Equatable {
     public var start: Double
     /// Fractional MIDI note per frame; 0 = unvoiced.
     public var midi: [Float]
-    /// True when only sung phrases are voiced (instrument leakage between phrases removed). Tracks saved before that
-    /// was done are analysed again.
+    /// True when only sung phrases are voiced (leftover music between phrases removed).
     public var sungOnly: Bool
+    /// Which pitch tracker wrote this. A track from an older one is analysed again rather than trusted, because
+    /// the notes written from it are only as good as the pitch underneath.
+    public var version: Int
+    /// Tracks written by Core's song tracker (`SongPitchTracker`) over a voice split out by `VoiceModel`.
+    public static let currentVersion = 2
 
-    public init(frameRate: Double, start: Double, midi: [Float], sungOnly: Bool = true) {
+    public init(frameRate: Double, start: Double, midi: [Float], sungOnly: Bool = true, version: Int = currentVersion) {
         self.frameRate = frameRate.isFinite && frameRate > 0 ? frameRate : 100
         self.start = start.isFinite ? start : 0
         self.midi = Array(midi.prefix(Self.maximumFrames)).map { $0.isFinite && $0 > 0 && $0 < 140 ? $0 : 0 }
         self.sungOnly = sungOnly
+        self.version = version
     }
+
+    /// Whether this track can be used as it is, or has to be analysed again.
+    public var isCurrent: Bool { sungOnly && version >= Self.currentVersion }
 
     /// From regularly spaced analysis frames (time, MIDI or nil).
     public init(times: [Double], midi: [Double?]) {
@@ -68,7 +76,7 @@ public struct PitchTrack: Codable, Sendable, Equatable {
         return values.isEmpty ? nil : Double(values[values.count / 2])
     }
 
-    private enum CodingKeys: String, CodingKey { case rate, start, cents, sungOnly }
+    private enum CodingKeys: String, CodingKey { case rate, start, cents, sungOnly, version }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -76,7 +84,8 @@ public struct PitchTrack: Codable, Sendable, Equatable {
         let start = c.lenient(Double.self, forKey: .start) ?? 0
         let lossy = (try? c.decodeIfPresent([Lossy<Int>].self, forKey: .cents)) ?? nil
         self.init(frameRate: rate, start: start, midi: (lossy ?? []).map { Float($0.value ?? 0) / 100 },
-                  sungOnly: c.lenient(Bool.self, forKey: .sungOnly) ?? false)
+                  sungOnly: c.lenient(Bool.self, forKey: .sungOnly) ?? false,
+                  version: c.lenient(Int.self, forKey: .version) ?? 1)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -85,5 +94,6 @@ public struct PitchTrack: Codable, Sendable, Equatable {
         try c.encode(start, forKey: .start)
         try c.encode(midi.map { Int(($0 * 100).rounded()) }, forKey: .cents)
         try c.encode(sungOnly, forKey: .sungOnly)
+        try c.encode(version, forKey: .version)
     }
 }

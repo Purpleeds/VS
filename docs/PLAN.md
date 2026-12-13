@@ -278,17 +278,16 @@ a words-only result; airplane mode (clear error).
   aligns heard words to lyric words (DP: exact 2, near miss 1), interpolates the rest, and the timed lines go through
   `LyricAligner`. Used when ≥ 3 words and ≥ 25 % (timed lyrics) / 12 % (plain) match; otherwise falls back.
   Works for LRCLIB results and for **Type or Paste Lyrics…** (plain or LRC; nothing goes online).
-- **Voice and music slider** (song sheet > Voice and music, and the pause menu): **Separate Voice and Music** runs Core
-  `StemSeparator` (stereo centre extraction: 2048-point STFT, packed L+iR FFT, mask from inter-channel coherence in the
-  vocal band, smoothed; music = mix − voice) and writes AAC stems `stem-vocals.m4a` / `stem-music.m4a`. The game plays
-  both on two sample-locked players into a stem mixer → time-pitch; "Singer's voice" and "Music" sliders
-  (`AppSettings.voiceStemVolume` 0.3 / `musicStemVolume` 1.0). Mono recordings are refused. Replacing the backing
-  audio deletes stale stems.
+- **Voice and music slider** (song sheet > Voice and music, and the pause menu): **Separate Voice and Music** writes
+  AAC stems `stem-vocals.m4a` / `stem-music.m4a`. The game plays both on two sample-locked players into a stem mixer →
+  time-pitch; "Singer's voice" and "Music" sliders (`AppSettings.voiceStemVolume` 0.3 / `musicStemVolume` 1.0).
+  Replacing the backing audio deletes stale stems. (Separation was stereo centre extraction here and in step 17;
+  step 22 replaced it with a trained network, which also handles mono.)
 
 ### Phone checklist
-Separate a stereo song (progress card, then sliders); in a game, pause and move both sliders; "Just the music";
+Separate a song (progress card, then sliders); in a game, pause and move both sliders; "Just the music";
 remove the separation. Lyrics: paste plain lyrics with listening on (message says how many words were heard); turn
-listening off (spread over phrases); a mono song shows the mono message.
+listening off (spread over phrases).
 
 ## 10. Japanese songs with romaji lyrics (done)
 
@@ -388,11 +387,10 @@ fix a line, Save (lane updates); Listen Again in another language; Settings togg
 
 ## 17. Separator that follows the singer; no humming (done)
 
-- **Two-pass separation** (`StemMaker`): pass 1 is the plain centre extraction, nothing written, its voice kept at
-  16 kHz for Core `VocalGuide` (sung phrases + the singer's pitch). Pass 2 is `StemSeparator(guide:)`: outside sung
-  phrases the voice mask is -20 dB; while the singer holds a known pitch only that pitch's harmonics keep the mask
-  (between them -12 dB, up to 5 kHz), so centred keys, bass, guitar and drums go to the music. Stems still add up to
-  the original exactly. Song sheet: Separate Again.
+- **Two-pass separation** (`StemMaker`): pass 1 was the plain centre extraction, nothing written, its voice kept at
+  16 kHz for Core `VocalGuide` (sung phrases + the singer's pitch); pass 2 was `StemSeparator(guide:)`, which kept the
+  mask only on the singer's own harmonics. It helped, but the thing it guided was still guessing from stereo
+  placement — **replaced in step 22** by a trained network, and both types deleted. Song sheet: Separate Again.
 - **Notes only where words are sung** (Core `SungNoteFilter`, Settings > "Notes only where words are sung", default
   on): when heard words are put on a song PitchLane wrote from a recording (`SongSource.video`), phrases with no
   words are left out and hummed lead-ins/tails over 1 s from the words are trimmed. Never applied to imported note
@@ -459,3 +457,36 @@ fix a line, Save (lane updates); Listen Again in another language; Settings togg
   where words are sung" off) the voice's own melody (`WordNotes.melody`) fills every sung part without words. The
   saved voice pitch now holds sung phrases only (`PitchTrack.sungOnly`; older tracks are analysed again), and the old
   placement path only leaves out wordless phrases when the words account for most of the song.
+
+## 22. A trained voice split, and pitch over a whole recording (done)
+
+The one thing that made the app not work: uploads whose singing was never found, so the lane showed lyrics with no
+bar to sing, or notes that followed the backing track. Measured on the MUSDB18 test songs (6 songs that come with
+their true isolated vocals), the old pipeline separated **nothing** (−1.8 dB voice over mix, i.e. no better than the
+raw song) and pitched **7 %** of sung moments correctly. Both halves were broken, and fixing either alone barely
+moved it.
+
+- **Core `VoiceModel`** — Open-Unmix (Stöter, Uhlich, Liutkus & Mitsufuji 2019; MIT weights, `umx` vocals) ported to
+  plain Swift over Core's `FFT`: 4096-point STFT, fc1 + tanh, three bidirectional LSTM layers, skip connection,
+  fc2 + ReLU, fc3, then the mix's own phase for the rebuild, so voice + music still add back to the mix exactly.
+  Weights ride along as the resource `voice-model.bin` (fp16, 18 MB, written by `scripts/make-voice-model.py` by
+  hand), so **nothing is downloaded** and the app's only network call is still LRCLIB. `VoiceModel.Stream` runs a song
+  10 s at a time with 1 s of context and a 0.25 s fade, so memory stays flat and seams can't click. Mono is fine: the
+  model listens for a voice rather than for whatever sits in the middle of the stereo picture.
+  `Step22VoiceModelTests` pins the mask against **golden values from the Python original**.
+- **Core `SongPitchTracker`** — offline pYIN (Mauch & Dixon 2014) for a whole recorded voice: every dip of the YIN
+  curve becomes a candidate with a probability, and a Viterbi pass picks the best path through candidates and "not
+  singing" across the track (10 bins/semitone, gate −70 dBFS, 120 s pieces read with real audio at the seams). The
+  live `PitchPipeline` stays what it is — a mic tracker, deliberately strict — and is no longer used for recordings.
+- **Wired in:** `StemMaker` is one pass through the model (`Failure.noModel` replaces `.mono`); `VocalAnalysis` tracks
+  the separated voice with `SongPitchTracker` and gates it with `VocalPrep.segments`; `PitchTrack.version` /
+  `isCurrent` make every `voice-pitch.json` written before this analyse again, so old songs are not left on old pitch.
+- **Deleted:** `StemSeparator`, `VocalGuide` and their tests. Centre extraction was measurably doing nothing.
+- **Numbers** (MUSDB18 test, mean): voice over mix −1.8 → **+4.6 dB**; sung moments pitched correctly 7 % → **49 %**;
+  on 13 of the user's own songs, lyric lines that get a note 0.78 (one song 0.0) → **0.99** (every song ≥ 0.93).
+  Separation runs at about 0.1× real time here, so roughly 20 s for a 3-minute song.
+
+### Phone checklist
+Separate a song that used to come out humming along with the music, then Rewrite Notes from the Voice; play it and
+check a bar sits under the singing all the way through. Try a mono recording (it used to be refused). On an older
+song, Separate Again then Rewrite Notes from the Voice.

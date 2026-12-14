@@ -305,6 +305,8 @@ plainly instead of claiming steps 1-2 passed.
 
 ## Style
 
+- **The user prefers shorter text responses for easy reading.** Lead with the result, keep the detail to what they
+  need to act on, and leave the rest for them to ask about.
 - Don't add features outside the current step in `docs/PLAN.md`.
 - Keep the home/menu screens as the navigation hub: Play, Library, Tuner, Settings (Logs lives under Settings).
 - Colours only via `Theme`. SF Symbols for icons.
